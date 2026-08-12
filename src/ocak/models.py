@@ -3,10 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from ocak.diagnostics import Diagnostic, DiagnosticCode
 from ocak.exceptions import OcakConfigError
 from ocak.language_registry import LanguagePack
+
+
+OutputFormat = Literal["classic", "json", "compact"]
 
 
 DEFAULT_IGNORED_DIRECTORIES = {
@@ -33,7 +37,7 @@ class ExportConfig:
     max_file_size: int = 1_000_000
     max_file_count: int = 50_000
     grammar_cache_dir: Path | None = None
-    doc_type: str = "classic"
+    doc_type: OutputFormat = "classic"
     preserve_nesting: bool = False
     max_expansion_ratio: float | None = None
     strict: bool = False
@@ -167,4 +171,16 @@ class ExportResult:
             self.skipped_files
             or self.partially_parsed_file_count > 0
             or any(diagnostic.severity == "error" for diagnostic in self.diagnostics)
+        )
+
+    @property
+    def strict_failure_message(self) -> str:
+        codes = sorted({item.reason_code for item in self.skipped_files} | {diag.code for diag in self.diagnostics})
+        detail = ", ".join(codes) if codes else "unknown"
+        return (
+            "strict mode failed: "
+            f"{self.skipped_file_count} skipped file(s), "
+            f"{self.partially_parsed_file_count} partial file(s), "
+            f"{sum(1 for diagnostic in self.diagnostics if diagnostic.severity == 'error')} error diagnostic(s); "
+            f"codes: {detail}"
         )

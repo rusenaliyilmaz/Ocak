@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import ocak
-from ocak import DocumentationExporter, ExportConfig, OcakConfigError, OcakStrictModeError
+from ocak import DocumentationExporter, ExportConfig, ExportResult, LanguagePack, OcakConfigError, OcakStrictModeError
 from ocak.cli import _clone_git_repository, build_parser, main
 from ocak.parser_pool import ParserUnavailableError
 
@@ -353,6 +353,69 @@ def test_dart_named_optional_parameter_type_is_clean(tmp_path: Path) -> None:
     assert method.parameters[0].default == "false"
 
 
+def test_function_api_accepts_str_paths_and_returns_export_result(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "README.txt", "unsupported")
+
+    result = ocak.export_documentation(str(repo), str(out), ExportConfig(doc_type="compact"))
+
+    assert isinstance(result, ExportResult)
+    assert result.repository_path == repo.resolve()
+    assert result.output_path == out.resolve()
+    assert result.skipped_file_count == 1
+    assert (out / "compact.txt").exists()
+
+
+def test_class_api_accepts_str_paths_and_config_filters_without_cli_parsing(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "src" / "keep.txt", "unsupported")
+    write(repo / "tests" / "drop.txt", "unsupported")
+
+    result = DocumentationExporter().export(
+        str(repo),
+        str(out),
+        ExportConfig(doc_type="compact", include_globs=("src/**",)),
+    )
+
+    assert {item.relative_path for item in result.skipped_files} == {"src/keep.txt", "tests/drop.txt"}
+    skipped_by_path = {item.relative_path: item.reason_code for item in result.skipped_files}
+    assert skipped_by_path["src/keep.txt"] == "unsupported_extension"
+    assert skipped_by_path["tests/drop.txt"] == "excluded_by_glob"
+
+
+def test_strict_mode_exception_exposes_generated_result(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "README.txt", "unsupported")
+
+    with pytest.raises(OcakStrictModeError, match="strict mode failed") as error:
+        ocak.export_documentation(str(repo), str(out), ExportConfig(doc_type="compact", strict=True))
+
+    assert error.value.result is not None
+    assert error.value.result.skipped_file_count == 1
+    assert error.value.result.strict_failure_message == str(error.value)
+    assert (out / "compact.txt").exists()
+
+
+def test_public_api_exports_function_types_and_language_pack_metadata(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "README.txt", "unsupported")
+
+    result = ocak.export_documentation(repo, out, ExportConfig(doc_type="compact"))
+
+    assert ocak.export_documentation is not None
+    assert ocak.OutputFormat is not None
+    assert ocak.LanguagePack is LanguagePack
+    assert all(isinstance(pack, LanguagePack) for pack in result.language_packs)
+
+
 def test_max_expansion_ratio_falls_back_to_source_for_json(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     out = tmp_path / "docs"
@@ -625,6 +688,8 @@ def test_public_api_exports_stable_names() -> None:
         "ExportConfig",
         "ExportResult",
         "FileDoc",
+        "LanguagePack",
+        "OutputFormat",
         "SymbolDoc",
         "ParameterDoc",
         "SkippedFile",
@@ -633,6 +698,7 @@ def test_public_api_exports_stable_names() -> None:
         "OcakConfigError",
         "OcakStrictModeError",
         "__version__",
+        "export_documentation",
     }
 
     assert expected.issubset(set(ocak.__all__))

@@ -14,7 +14,6 @@ from pathlib import Path
 from ocak._version import __version__
 from ocak.exceptions import OcakConfigError
 from ocak.exporter import DocumentationExporter
-from ocak.exporter import strict_failure_message
 from ocak.models import ExportConfig
 from ocak.paths import docset_output_path, parse_package_coordinate
 
@@ -228,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         f"{result.skipped_file_count} skipped files to {output_path}"
     )
     if args.strict and result.has_strict_failures:
-        print(f"[ocak] {strict_failure_message(result)}", file=sys.stderr)
+        print(f"[ocak] {result.strict_failure_message}", file=sys.stderr)
         return 1
     return 0
 

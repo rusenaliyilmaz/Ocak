@@ -191,21 +191,19 @@ uv run ocak /path/to/repo --output ./docs --include 'src/**/*.py' --exclude 'src
 Ocak is also a Python library. Import stable public names from `ocak`:
 
 ```python
-from pathlib import Path
+from ocak import ExportConfig, OcakError, export_documentation
 
-from ocak import DocumentationExporter, ExportConfig, OcakError
+config = ExportConfig(doc_type="json", include_globs=("src/**/*.py",))
 
 try:
-    result = DocumentationExporter().export(
-        Path("/path/to/repo"),
-        Path("docs"),
-        ExportConfig(doc_type="json", include_globs=("src/**/*.py",)),
-    )
+    result = export_documentation("/path/to/repo", "docs", config)
 except OcakError as error:
     raise SystemExit(str(error))
 
 print(result.parsed_file_count, result.skipped_file_count)
 ```
+
+For class-based usage, call `DocumentationExporter().export(repository_path, output_path, config)`. Both APIs accept `str` or `pathlib.Path` paths and return `ExportResult`.
 
 Stable public exports are documented in [docs/public-contract.md](docs/public-contract.md). Public exception types are `OcakError`, `OcakConfigError`, and `OcakStrictModeError`.
 

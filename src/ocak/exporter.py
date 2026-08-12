@@ -15,15 +15,15 @@ from ocak.scanner import SourceScanner
 class DocumentationExporter:
     def export(
         self,
-        repository_path: Path,
-        output_path: Path,
+        repository_path: str | Path,
+        output_path: str | Path,
         config: ExportConfig | None = None,
     ) -> ExportResult:
         config = config or ExportConfig()
         if config.preserve_nesting and config.doc_type != "json":
             raise OcakConfigError("preserve_nesting is only valid when doc_type is 'json'")
-        repository_path = repository_path.resolve()
-        output_path = output_path.resolve()
+        repository_path = Path(repository_path).resolve()
+        output_path = Path(output_path).resolve()
 
         registry = LanguageRegistry()
         scanner = SourceScanner(registry)
@@ -67,17 +67,17 @@ class DocumentationExporter:
             max_expansion_ratio=config.max_expansion_ratio,
         )
         if config.strict and result.has_strict_failures:
-            raise OcakStrictModeError(strict_failure_message(result))
+            raise OcakStrictModeError(_strict_failure_message(result), result)
         return result
 
 
-def strict_failure_message(result: ExportResult) -> str:
-    codes = sorted({item.reason_code for item in result.skipped_files} | {diag.code for diag in result.diagnostics})
-    detail = ", ".join(codes) if codes else "unknown"
-    return (
-        "strict mode failed: "
-        f"{result.skipped_file_count} skipped file(s), "
-        f"{result.partially_parsed_file_count} partial file(s), "
-        f"{sum(1 for diagnostic in result.diagnostics if diagnostic.severity == 'error')} error diagnostic(s); "
-        f"codes: {detail}"
-    )
+def export_documentation(
+    repository_path: str | Path,
+    output_path: str | Path,
+    config: ExportConfig | None = None,
+) -> ExportResult:
+    return DocumentationExporter().export(repository_path, output_path, config)
+
+
+def _strict_failure_message(result: ExportResult) -> str:
+    return result.strict_failure_message
