@@ -1,0 +1,25 @@
+[project]
+name = "ocak"
+version = "0.1.0"
+description = "Deterministic Tree-Sitter documentation exporter"
+readme = "README.md"
+authors = [
+    { name = "rusenaliyilmaz", email = "rusenaliyilmaz@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "tree-sitter>=0.26.0",
+    "tree-sitter-language-pack>=1.12.5",
+]
+
+[project.scripts]
+ocak = "ocak.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
