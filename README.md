@@ -50,6 +50,7 @@ The first run may populate the Tree-Sitter language-pack cache.
 ocak REPOSITORY [OUTPUT_PATH] [options]
 ocak --git-repo URL_OR_PATH --repo-ref REF [options]
 ocak --archive-file PACKAGE.tar.gz [options]
+ocak --version
 ```
 
 `OUTPUT_PATH` is still accepted positionally for compatibility, but `--output` is preferred.
@@ -58,6 +59,7 @@ Current options:
 
 | Option | Description |
 | --- | --- |
+| `--version` | Print the installed Ocak version and exit. |
 | `--output PATH` | Documentation output directory. If omitted, Ocak writes to its default docset cache. |
 | `--package-coordinate ECO:NAME@VERSION` | Package coordinate used to build a stable default cache path. The shape is `<ecosystem>:<package>@<version>`. |
 | `--git-repo URL_OR_PATH` | Clone a Git repository URL or local repository path into a temporary directory and document it. |
@@ -66,15 +68,22 @@ Current options:
 | `--repo-subdir PATH` | Document only a relative subdirectory. For Git input, Ocak configures sparse checkout before materializing files. |
 | `--archive-file PATH` | Extract a local tar archive into a temporary directory and document it. Supports tar formats accepted by Python `tarfile` in `r:*` mode. |
 | `--archive-sha256 DIGEST` | Require a matching SHA-256 digest before extracting `--archive-file`. |
-| `--ignore NAME` | Directory name to ignore. Can be passed multiple times. Passing any `--ignore` replaces the default ignored-directory set. |
+| `--ignore NAME` | Directory name to ignore in addition to defaults. Can be passed multiple times. |
+| `--no-default-ignores` | Disable Ocak's default ignored directories; only explicitly supplied `--ignore` names are ignored. |
+| `--include GLOB` | Relative path glob to include. Can be passed multiple times. Files must match at least one include when supplied. |
+| `--exclude GLOB` | Relative path glob to exclude. Can be passed multiple times. Excludes win over includes. |
 | `--max-file-size BYTES` | Maximum source file size to parse. Default: `1000000`. |
 | `--max-file-count COUNT` | Maximum supported source files to parse. Must be greater than zero. Default: `50000`. |
 | `--grammar-cache PATH` | Tree-Sitter language-pack cache directory. |
-| `--doc-type classic\|json\|compact` | Output format. Default: `classic`. |
-| `--preserve-nesting` | With `--doc-type json`, mirror the source tree with one JSON file per source file plus JSON indexes. |
+| `--format classic\|json\|compact` | Output format. Default: `classic`. Preferred spelling. |
+| `--doc-type classic\|json\|compact` | Compatibility alias for `--format`. |
+| `--preserve-nesting` | With `--format json`, mirror the source tree with one JSON file per source file plus JSON indexes. |
 | `--max-expansion-ratio FLOAT` | Use source fallback when generated documentation for a file is larger than `source_size * FLOAT`. Must be greater than zero. |
+| `--strict` | Return non-zero after writing output when skipped files, parser failures, parse errors, or scanner error diagnostics are present. |
 
 Git command timeout is controlled by `OCAK_GIT_COMMAND_TIMEOUT_SECONDS` and defaults to `300` seconds.
+
+Glob filters use repository-relative POSIX paths such as `src/**/*.py` or `tests/*`. A glob without `/` may match any path segment. `**/` matches zero or more path segments. Directory ignores match directory names, not full paths.
 
 ## Inputs
 
@@ -110,15 +119,15 @@ Classic output writes a mirrored Markdown documentation tree:
 ### JSON
 
 ```bash
-ocak /path/to/repo --output docs --doc-type json
+ocak /path/to/repo --output docs --format json
 ```
 
-JSON output writes `documentation.json` using schema `ocak-json-v1`. It contains repository metadata, summary counts, files, imports, exports, symbols, skipped files, diagnostics, and language-pack metadata.
+JSON output writes `documentation.json` using schema `ocak-json-v1`. It contains repository metadata, summary counts, files, imports, exports, symbols, skipped files with reason codes, diagnostics with stable codes, and language-pack metadata.
 
 Nested JSON output mirrors the source tree:
 
 ```bash
-ocak /path/to/repo --output docs --doc-type json --preserve-nesting
+ocak /path/to/repo --output docs --format json --preserve-nesting
 ```
 
 This writes root `documentation.json` with schema `ocak-json-nested-v1`, `_index.json` files for directories, and `<source-path>.json` files for source files.
@@ -126,10 +135,12 @@ This writes root `documentation.json` with schema `ocak-json-nested-v1`, `_index
 ### Compact
 
 ```bash
-ocak /path/to/repo --output docs --doc-type compact
+ocak /path/to/repo --output docs --format compact
 ```
 
-Compact output writes `compact.txt`, a terse line-oriented format beginning with `ocak-compact-v1`. It is designed for low-overhead downstream processing and AI context while preserving signatures, documentation strings, parameters, diagnostics, and skipped-file records.
+Compact output writes `compact.txt`, a terse line-oriented format beginning with `ocak-compact-v1`. It is designed for low-overhead downstream processing and AI context while preserving signatures, documentation strings, parameters, diagnostics, and skipped-file records. `K` records include skipped-file reason codes and `X` records include diagnostic codes.
+
+See [docs/diagnostics-schema.md](docs/diagnostics-schema.md) for the stable JSON and compact diagnostic schema.
 
 ## Examples
 
@@ -142,7 +153,7 @@ uv run ocak ~/src/project --output ./project-docs
 Document an exact Git tag as JSON:
 
 ```bash
-uv run ocak --git-repo https://github.com/example/project.git --repo-ref v1.0.0 --output ./project-json --doc-type json
+uv run ocak --git-repo https://github.com/example/project.git --repo-ref v1.0.0 --output ./project-json --format json
 ```
 
 Document a package inside a monorepo using sparse checkout:
@@ -154,7 +165,7 @@ uv run ocak --git-repo https://github.com/example/monorepo.git --repo-ref main -
 Document a tar archive after verifying its digest:
 
 ```bash
-uv run ocak --archive-file ./package.tar.gz --archive-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --repo-subdir package-root --output ./package-docs --doc-type compact
+uv run ocak --archive-file ./package.tar.gz --archive-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --repo-subdir package-root --output ./package-docs --format compact
 ```
 
 Limit generated output expansion:
@@ -162,6 +173,41 @@ Limit generated output expansion:
 ```bash
 uv run ocak /path/to/repo --output ./docs --max-expansion-ratio 1.0
 ```
+
+Fail CI on skipped files or parse diagnostics while still keeping generated output:
+
+```bash
+uv run ocak /path/to/repo --output ./docs --strict
+```
+
+Document only selected paths:
+
+```bash
+uv run ocak /path/to/repo --output ./docs --include 'src/**/*.py' --exclude 'src/generated/**'
+```
+
+## Python Library Usage
+
+Ocak is also a Python library. Import stable public names from `ocak`:
+
+```python
+from pathlib import Path
+
+from ocak import DocumentationExporter, ExportConfig, OcakError
+
+try:
+    result = DocumentationExporter().export(
+        Path("/path/to/repo"),
+        Path("docs"),
+        ExportConfig(doc_type="json", include_globs=("src/**/*.py",)),
+    )
+except OcakError as error:
+    raise SystemExit(str(error))
+
+print(result.parsed_file_count, result.skipped_file_count)
+```
+
+Stable public exports are documented in [docs/public-contract.md](docs/public-contract.md). Public exception types are `OcakError`, `OcakConfigError`, and `OcakStrictModeError`.
 
 ## Cache And Output Behavior
 
@@ -207,7 +253,8 @@ The tests cover supported-language extraction, syntax-error handling, parser-una
 - Ocak does not build projects, import code, execute source files, resolve dependencies, type-check, or run language-specific tooling.
 - Extraction is based on Tree-Sitter syntax and language-specific heuristics, so complex declarations, generated code patterns, macros, overloads, re-exports, and type inference may be incomplete.
 - Unsupported extensions, files above `--max-file-size`, supported files above `--max-file-count`, binary-looking files, and unsafe symlink escapes are skipped or reported.
-- Passing `--ignore` replaces the default ignored-directory set instead of adding to it.
+- Passing `--ignore` adds directory names to the default ignored-directory set. Use `--no-default-ignores` to disable defaults.
+- `--include` and `--exclude` filters are path globs, not security boundaries. Archive and symlink safety checks still apply.
 - Git input fetches a single ref at depth 1, checks out a detached commit, disables submodule recursion, and removes the temporary clone after export.
 - Archive input validates member paths and escaping links before extraction. For untrusted archives, provide `--archive-sha256` and run Ocak in a constrained environment.
 - Generated documentation may include source text or comments from the input repository, especially when `--max-expansion-ratio` triggers source fallback. Treat outputs according to the sensitivity of the scanned code.

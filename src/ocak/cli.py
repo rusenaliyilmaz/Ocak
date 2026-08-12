@@ -11,7 +11,10 @@ import tempfile
 import sys
 from pathlib import Path
 
+from ocak._version import __version__
+from ocak.exceptions import OcakConfigError
 from ocak.exporter import DocumentationExporter
+from ocak.exporter import strict_failure_message
 from ocak.models import ExportConfig
 from ocak.paths import docset_output_path, parse_package_coordinate
 
@@ -24,6 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Export deterministic documentation from source files.",
     )
     parser.add_argument("repository", type=Path, nargs="?", help="Repository to scan")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "output_path",
         type=Path,
@@ -76,7 +80,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--ignore",
         action="append",
         default=[],
-        help="Directory name to ignore. Can be passed multiple times.",
+        help="Directory name to ignore in addition to defaults. Can be passed multiple times.",
+    )
+    parser.add_argument(
+        "--no-default-ignores",
+        action="store_true",
+        help="Disable Ocak's default ignored directories; only explicitly supplied --ignore names are ignored.",
+    )
+    parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="Relative path glob to include. Can be passed multiple times.",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="Relative path glob to exclude. Can be passed multiple times.",
     )
     parser.add_argument(
         "--max-file-size",
@@ -103,6 +126,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format: classic Markdown tree, structured JSON, or compact AI-oriented text.",
     )
     parser.add_argument(
+        "--format",
+        choices=("classic", "json", "compact"),
+        dest="doc_type",
+        help="Preferred alias for --doc-type.",
+    )
+    parser.add_argument(
         "--preserve-nesting",
         action="store_true",
         help="For --doc-type json, mirror the source tree with one JSON file per source file.",
@@ -112,6 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Use source fallback for files whose generated documentation exceeds this source-size ratio.",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Return non-zero if export has skipped files, parser failures, parse errors, or scanner error diagnostics.",
     )
     return parser
 
@@ -143,20 +177,27 @@ def main(argv: list[str] | None = None) -> int:
     if output_path is None:
         output_path = docset_output_path(args.package_coordinate, args.repository)
     if args.preserve_nesting and args.doc_type != "json":
-        parser.error("--preserve-nesting is only valid with --doc-type json")
+        parser.error("--preserve-nesting is only valid with --format json")
     if args.max_file_count <= 0:
         parser.error("--max-file-count must be greater than 0")
     if args.max_expansion_ratio is not None and args.max_expansion_ratio <= 0:
         parser.error("--max-expansion-ratio must be greater than 0")
-    config = ExportConfig(
-        ignored_directories=set(args.ignore) if args.ignore else None,
-        max_file_size=args.max_file_size,
-        max_file_count=args.max_file_count,
-        grammar_cache_dir=args.grammar_cache,
-        doc_type=args.doc_type,
-        preserve_nesting=args.preserve_nesting,
-        max_expansion_ratio=args.max_expansion_ratio,
-    )
+    try:
+        config = ExportConfig(
+            ignored_directories=set(args.ignore) if args.ignore else None,
+            use_default_ignores=not args.no_default_ignores,
+            include_globs=tuple(args.include),
+            exclude_globs=tuple(args.exclude),
+            max_file_size=args.max_file_size,
+            max_file_count=args.max_file_count,
+            grammar_cache_dir=args.grammar_cache,
+            doc_type=args.doc_type,
+            preserve_nesting=args.preserve_nesting,
+            max_expansion_ratio=args.max_expansion_ratio,
+            strict=False,
+        )
+    except OcakConfigError as error:
+        parser.error(str(error))
     prepared_source: PreparedSource | None = None
     repository_path = args.repository
     if args.git_repo is not None:
@@ -186,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
         f"{result.partially_parsed_file_count} partial files, "
         f"{result.skipped_file_count} skipped files to {output_path}"
     )
+    if args.strict and result.has_strict_failures:
+        print(f"[ocak] {strict_failure_message(result)}", file=sys.stderr)
+        return 1
     return 0
 
 

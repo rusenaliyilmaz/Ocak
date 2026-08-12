@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ocak.diagnostics import Diagnostic
+from ocak.diagnostics import Diagnostic, DiagnosticCode
+from ocak.exceptions import OcakConfigError
 from ocak.language_registry import LanguagePack
 
 
@@ -26,18 +27,38 @@ DEFAULT_IGNORED_DIRECTORIES = {
 @dataclass(slots=True)
 class ExportConfig:
     ignored_directories: set[str] | None = None
+    use_default_ignores: bool = True
+    include_globs: tuple[str, ...] = ()
+    exclude_globs: tuple[str, ...] = ()
     max_file_size: int = 1_000_000
     max_file_count: int = 50_000
     grammar_cache_dir: Path | None = None
     doc_type: str = "classic"
     preserve_nesting: bool = False
     max_expansion_ratio: float | None = None
+    strict: bool = False
+
+    def __post_init__(self) -> None:
+        if self.max_file_size <= 0:
+            raise OcakConfigError("max_file_size must be greater than 0")
+        if self.max_file_count <= 0:
+            raise OcakConfigError("max_file_count must be greater than 0")
+        if self.doc_type not in {"classic", "json", "compact"}:
+            raise OcakConfigError("doc_type must be one of: classic, json, compact")
+        if self.preserve_nesting and self.doc_type != "json":
+            raise OcakConfigError("preserve_nesting is only valid when doc_type is 'json'")
+        for glob in (*self.include_globs, *self.exclude_globs):
+            if not glob:
+                raise OcakConfigError("glob filters must not be empty")
+            if Path(glob).is_absolute():
+                raise OcakConfigError("glob filters must be relative paths")
 
     @property
     def effective_ignored_directories(self) -> set[str]:
-        if self.ignored_directories is None:
-            return set(DEFAULT_IGNORED_DIRECTORIES)
-        return set(self.ignored_directories)
+        ignored = set(DEFAULT_IGNORED_DIRECTORIES) if self.use_default_ignores else set()
+        if self.ignored_directories is not None:
+            ignored.update(self.ignored_directories)
+        return ignored
 
 
 @dataclass(slots=True)
@@ -101,6 +122,7 @@ class FileDoc:
 class SkippedFile:
     relative_path: str
     reason: str
+    reason_code: DiagnosticCode
 
 
 @dataclass(slots=True)
@@ -138,3 +160,11 @@ class ExportResult:
     @property
     def skipped_file_count(self) -> int:
         return len(self.skipped_files)
+
+    @property
+    def has_strict_failures(self) -> bool:
+        return bool(
+            self.skipped_files
+            or self.partially_parsed_file_count > 0
+            or any(diagnostic.severity == "error" for diagnostic in self.diagnostics)
+        )

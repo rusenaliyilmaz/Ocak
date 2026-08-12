@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from ocak import DocumentationExporter, ExportConfig
+import ocak
+from ocak import DocumentationExporter, ExportConfig, OcakConfigError, OcakStrictModeError
 from ocak.cli import _clone_git_repository, build_parser, main
 from ocak.parser_pool import ParserUnavailableError
 
@@ -107,8 +108,11 @@ def test_syntax_errors_are_partial_not_fatal(tmp_path: Path) -> None:
     )
 
     assert result.partially_parsed_file_count == 1
+    assert result.diagnostics[0].code == "parse_error"
+    assert result.diagnostics[0].line is not None
     assert (out / "broken.py.md").exists()
     assert "parse error" in (out / "coverage.md").read_text(encoding="utf-8")
+    assert "[parse_error]" in (out / "coverage.md").read_text(encoding="utf-8")
 
 
 def test_unavailable_parser_skips_file_not_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,6 +134,8 @@ def test_unavailable_parser_skips_file_not_export(tmp_path: Path, monkeypatch: p
 
     assert result.parsed_file_count == 0
     assert result.skipped_file_count == 1
+    assert result.skipped_files[0].reason_code == "parser_unavailable"
+    assert result.diagnostics[0].code == "parser_unavailable"
     assert "parser unavailable for python" in result.skipped_files[0].reason
     assert "parser unavailable for python" in (out / "coverage.md").read_text(encoding="utf-8")
 
@@ -167,6 +173,33 @@ export function start(name: string): string {
     assert not (out / "README.md").exists()
 
 
+def test_json_output_includes_diagnostic_and_skipped_codes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "json_docs"
+    repo.mkdir()
+    write(repo / "broken.py", "def broken(:\n")
+    write(repo / "README.txt", "unsupported")
+
+    result = DocumentationExporter().export(
+        repo,
+        out,
+        ExportConfig(
+            grammar_cache_dir=Path(".ocak-cache/tree-sitter-language-pack"),
+            doc_type="json",
+        ),
+    )
+
+    payload = json.loads((out / "documentation.json").read_text(encoding="utf-8"))
+    assert {item.reason_code for item in result.skipped_files} == {"unsupported_extension"}
+    assert payload["skipped_files"] == [
+        {"path": "README.txt", "reason_code": "unsupported_extension", "reason": "unsupported extension"}
+    ]
+    diagnostic_by_code = {item["code"]: item for item in payload["diagnostics"]}
+    assert diagnostic_by_code["unsupported_extension"]["path"] == "README.txt"
+    assert diagnostic_by_code["parse_error"]["path"] == "broken.py"
+    assert "line" in diagnostic_by_code["parse_error"]
+
+
 def test_compact_doc_type_writes_token_lean_records(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     out = tmp_path / "compact_docs"
@@ -202,6 +235,28 @@ class Calculator:
     assert "S\t1\tmethod\tCalculator.add" in compact
     assert '"Add values.\\n\\n        @param left first value\\n        @param right second value"' in compact
     assert not (out / "README.md").exists()
+
+
+def test_compact_output_includes_diagnostic_and_skipped_codes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "compact_docs"
+    repo.mkdir()
+    write(repo / "broken.py", "def broken(:\n")
+    write(repo / "README.txt", "unsupported")
+
+    DocumentationExporter().export(
+        repo,
+        out,
+        ExportConfig(
+            grammar_cache_dir=Path(".ocak-cache/tree-sitter-language-pack"),
+            doc_type="compact",
+        ),
+    )
+
+    compact = (out / "compact.txt").read_text(encoding="utf-8")
+    assert compact.startswith("ocak-compact-v1\n")
+    assert "K\tREADME.txt\tunsupported_extension\tunsupported extension" in compact
+    assert "X\tbroken.py\tparse_error\twarning" in compact
 
 
 def test_json_preserve_nesting_writes_mirrored_json_tree(tmp_path: Path) -> None:
@@ -247,7 +302,7 @@ def test_preserve_nesting_is_json_only(tmp_path: Path) -> None:
     repo.mkdir()
     write(repo / "calc.py", "def add(a, b):\n    return a + b\n")
 
-    with pytest.raises(ValueError, match="preserve_nesting"):
+    with pytest.raises(OcakConfigError, match="preserve_nesting"):
         DocumentationExporter().export(
             repo,
             out,
@@ -385,6 +440,208 @@ def test_cli_output_flag_writes_to_requested_directory(tmp_path: Path) -> None:
 
     assert exit_code == 0
     assert (out / "compact.txt").exists()
+
+
+def test_cli_version_prints_package_version(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--version"])
+
+    assert error.value.code == 0
+    assert capsys.readouterr().out.strip() == f"ocak {ocak.__version__}"
+
+
+def test_cli_format_alias_writes_requested_format(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "calc.py", "def add(a, b):\n    return a + b\n")
+
+    exit_code = main(
+        [
+            str(repo),
+            "--output",
+            str(out),
+            "--grammar-cache",
+            ".ocak-cache/tree-sitter-language-pack",
+            "--format",
+            "json",
+        ]
+    )
+
+    assert exit_code == 0
+    assert json.loads((out / "documentation.json").read_text(encoding="utf-8"))["schema"] == "ocak-json-v1"
+
+
+def test_include_and_exclude_filters_are_relative_path_globs(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "src" / "keep.py", 'def keep():\n    """Keep."""\n    return 1\n')
+    write(repo / "src" / "drop.py", 'def drop():\n    """Drop."""\n    return 2\n')
+    write(repo / "tests" / "keep_test.py", 'def test_keep():\n    """Test."""\n    return 3\n')
+
+    exit_code = main(
+        [
+            str(repo),
+            "--output",
+            str(out),
+            "--grammar-cache",
+            ".ocak-cache/tree-sitter-language-pack",
+            "--format",
+            "compact",
+            "--include",
+            "src/**/*.py",
+            "--exclude",
+            "src/drop.py",
+        ]
+    )
+
+    compact = (out / "compact.txt").read_text(encoding="utf-8")
+    assert exit_code == 0
+    assert "keep" in compact
+    assert "S\t0\tfunction\tdrop" not in compact
+    assert "K\tsrc/drop.py\texcluded_by_glob" in compact
+    assert "K\ttests/keep_test.py\texcluded_by_glob" in compact
+
+
+def test_ignore_is_additive_and_preserves_default_ignored_directories(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "keep.py", 'def keep():\n    """Keep."""\n    return 1\n')
+    write(repo / "node_modules" / "ignored.py", 'def default_ignored():\n    """Ignored."""\n    return 2\n')
+    write(repo / "vendor" / "ignored.py", 'def explicit_ignored():\n    """Ignored."""\n    return 3\n')
+
+    exit_code = main(
+        [
+            str(repo),
+            "--output",
+            str(out),
+            "--grammar-cache",
+            ".ocak-cache/tree-sitter-language-pack",
+            "--format",
+            "compact",
+            "--ignore",
+            "vendor",
+        ]
+    )
+
+    compact = (out / "compact.txt").read_text(encoding="utf-8")
+    assert exit_code == 0
+    assert "keep" in compact
+    assert "default_ignored" not in compact
+    assert "explicit_ignored" not in compact
+
+
+def test_no_default_ignores_uses_only_explicit_ignored_directories(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "node_modules" / "included.py", 'def default_included():\n    """Included."""\n    return 2\n')
+    write(repo / "vendor" / "ignored.py", 'def explicit_ignored():\n    """Ignored."""\n    return 3\n')
+
+    exit_code = main(
+        [
+            str(repo),
+            "--output",
+            str(out),
+            "--grammar-cache",
+            ".ocak-cache/tree-sitter-language-pack",
+            "--format",
+            "compact",
+            "--no-default-ignores",
+            "--ignore",
+            "vendor",
+        ]
+    )
+
+    compact = (out / "compact.txt").read_text(encoding="utf-8")
+    assert exit_code == 0
+    assert "default_included" in compact
+    assert "explicit_ignored" not in compact
+
+
+def test_cli_strict_returns_nonzero_after_writing_output_for_skipped_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "ok.py", "def ok():\n    return 1\n")
+    write(repo / "README.txt", "unsupported")
+
+    exit_code = main(
+        [
+            str(repo),
+            "--output",
+            str(out),
+            "--grammar-cache",
+            ".ocak-cache/tree-sitter-language-pack",
+            "--format",
+            "compact",
+            "--strict",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert (out / "compact.txt").exists()
+    assert "strict mode failed" in captured.err
+    assert "unsupported_extension" in captured.err
+
+
+def test_cli_strict_returns_nonzero_after_writing_output_for_parse_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = tmp_path / "repo"
+    out = tmp_path / "docs"
+    repo.mkdir()
+    write(repo / "broken.py", "def broken(:\n")
+
+    exit_code = main(
+        [
+            str(repo),
+            "--output",
+            str(out),
+            "--grammar-cache",
+            ".ocak-cache/tree-sitter-language-pack",
+            "--format",
+            "compact",
+            "--strict",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert (out / "compact.txt").exists()
+    assert "parse_error" in captured.err
+
+
+def test_public_api_exports_stable_names() -> None:
+    expected = {
+        "DocumentationExporter",
+        "ExportConfig",
+        "ExportResult",
+        "FileDoc",
+        "SymbolDoc",
+        "ParameterDoc",
+        "SkippedFile",
+        "Diagnostic",
+        "OcakError",
+        "OcakConfigError",
+        "OcakStrictModeError",
+        "__version__",
+    }
+
+    assert expected.issubset(set(ocak.__all__))
+    for name in expected:
+        assert getattr(ocak, name) is not None
+    assert isinstance(ocak.__version__, str)
+    with pytest.raises(OcakConfigError):
+        ExportConfig(doc_type="xml")  # type: ignore[arg-type]
+    assert issubclass(OcakStrictModeError, ocak.OcakError)
 
 
 def test_cli_defaults_output_to_ocak_cache_package_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,7 +5,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ocak.comment_parser import ParsedDocumentation, parse_documentation
-from ocak.models import ExportResult, FileDoc, ParameterDoc, SymbolDoc
+from ocak.diagnostics import Diagnostic
+from ocak.models import ExportResult, FileDoc, ParameterDoc, SkippedFile, SymbolDoc
 
 
 class MarkdownRenderer:
@@ -212,13 +213,13 @@ class MarkdownRenderer:
             "",
         ]
         if result.skipped_files:
-            lines.extend(f"- `{item.relative_path}`: {item.reason}" for item in result.skipped_files)
+            lines.extend(f"- `{item.relative_path}` [{item.reason_code}]: {item.reason}" for item in result.skipped_files)
         else:
             lines.append("None.")
         lines.extend(["", "## Diagnostics", ""])
         if result.diagnostics:
             lines.extend(
-                f"- {diag.severity.upper()} `{diag.relative_path}`: {diag.message}"
+                f"- {diag.severity.upper()} [{diag.code}] `{diag.relative_path}`{self._diagnostic_location(diag)}: {diag.message}"
                 for diag in result.diagnostics
             )
         else:
@@ -287,17 +288,10 @@ class MarkdownRenderer:
             },
             "files": [self._file_to_json(file_doc, max_expansion_ratio) for file_doc in result.files],
             "skipped_files": [
-                {"path": skipped.relative_path, "reason": skipped.reason}
+                self._skipped_file_to_json(skipped)
                 for skipped in result.skipped_files
             ],
-            "diagnostics": [
-                {
-                    "path": diagnostic.relative_path,
-                    "severity": diagnostic.severity,
-                    "message": diagnostic.message,
-                }
-                for diagnostic in result.diagnostics
-            ],
+            "diagnostics": [self._diagnostic_to_json(diagnostic, include_path=True) for diagnostic in result.diagnostics],
             "language_packs": [
                 {
                     "language": pack.language,
@@ -354,17 +348,10 @@ class MarkdownRenderer:
                 for file_doc in result.files
             ],
             "skipped_files": [
-                {"path": skipped.relative_path, "reason": skipped.reason}
+                self._skipped_file_to_json(skipped)
                 for skipped in result.skipped_files
             ],
-            "diagnostics": [
-                {
-                    "path": diagnostic.relative_path,
-                    "severity": diagnostic.severity,
-                    "message": diagnostic.message,
-                }
-                for diagnostic in result.diagnostics
-            ],
+            "diagnostics": [self._diagnostic_to_json(diagnostic, include_path=True) for diagnostic in result.diagnostics],
             "language_packs": [
                 {
                     "language": pack.language,
@@ -447,10 +434,7 @@ class MarkdownRenderer:
             "exports": file_doc.exports,
             "symbols": [self._symbol_to_json(symbol) for symbol in file_doc.symbols],
             "diagnostics": [
-                {
-                    "severity": diagnostic.severity,
-                    "message": diagnostic.message,
-                }
+                self._diagnostic_to_json(diagnostic, include_path=True)
                 for diagnostic in file_doc.diagnostics
             ],
         }
@@ -466,14 +450,32 @@ class MarkdownRenderer:
                 "reason": "generated documentation exceeded max expansion ratio",
                 "source": file_doc.source_text,
                 "diagnostics": [
-                    {
-                        "severity": diagnostic.severity,
-                        "message": diagnostic.message,
-                    }
+                    self._diagnostic_to_json(diagnostic, include_path=True)
                     for diagnostic in file_doc.diagnostics
                 ],
             }
         return payload
+
+    def _diagnostic_to_json(self, diagnostic: Diagnostic, include_path: bool) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "code": diagnostic.code,
+            "severity": diagnostic.severity,
+            "message": diagnostic.message,
+        }
+        if include_path:
+            payload["path"] = diagnostic.relative_path
+        if diagnostic.line is not None:
+            payload["line"] = diagnostic.line
+        if diagnostic.column is not None:
+            payload["column"] = diagnostic.column
+        return payload
+
+    def _skipped_file_to_json(self, skipped: SkippedFile) -> dict[str, str]:
+        return {
+            "path": skipped.relative_path,
+            "reason_code": skipped.reason_code,
+            "reason": skipped.reason,
+        }
 
     def _symbol_to_json(self, symbol: SymbolDoc) -> dict[str, object]:
         return {
@@ -543,10 +545,15 @@ class MarkdownRenderer:
                 lines.extend(file_lines)
         if result.skipped_files:
             for skipped in result.skipped_files:
-                lines.append("\t".join(["K", skipped.relative_path, skipped.reason]))
+                lines.append("\t".join(["K", skipped.relative_path, skipped.reason_code, skipped.reason]))
         if result.diagnostics:
             for diagnostic in result.diagnostics:
-                lines.append("\t".join(["X", diagnostic.relative_path, diagnostic.severity, diagnostic.message]))
+                parts = ["X", diagnostic.relative_path, diagnostic.code, diagnostic.severity, diagnostic.message]
+                if diagnostic.line is not None:
+                    parts.append(f"line={diagnostic.line}")
+                if diagnostic.column is not None:
+                    parts.append(f"column={diagnostic.column}")
+                lines.append("\t".join(parts))
         (result.output_path / "compact.txt").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
     def _append_compact_symbol(self, lines: list[str], symbol: SymbolDoc, depth: int) -> None:
@@ -587,6 +594,13 @@ class MarkdownRenderer:
 
     def _compact_value(self, value: object) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    def _diagnostic_location(self, diagnostic: Diagnostic) -> str:
+        if diagnostic.line is None:
+            return ""
+        if diagnostic.column is None:
+            return f":{diagnostic.line}"
+        return f":{diagnostic.line}:{diagnostic.column}"
 
     def _should_use_source(
         self,

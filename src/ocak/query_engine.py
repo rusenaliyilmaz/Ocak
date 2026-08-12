@@ -128,8 +128,18 @@ class QueryEngine:
         diagnostics: list[Diagnostic] = []
         parse_error_count = self._count_error_nodes(root)
         if parse_error_count:
+            error_node = self._first_error_node(root)
+            line = error_node.start_point[0] + 1 if error_node is not None else None
+            column = error_node.start_point[1] + 1 if error_node is not None else None
             diagnostics.append(
-                Diagnostic(source_file.relative_path, "warning", f"{parse_error_count} parse error node(s)")
+                Diagnostic(
+                    code="parse_error",
+                    severity="warning",
+                    message=f"{parse_error_count} parse error node(s)",
+                    relative_path=source_file.relative_path,
+                    line=line,
+                    column=column,
+                )
             )
 
         candidates = self._collect_candidates(root, raw, source_file.language)
@@ -464,6 +474,12 @@ class QueryEngine:
             count += int(current.is_error or current.is_missing or current.type == "ERROR")
             stack.extend(current.children)
         return count
+
+    def _first_error_node(self, node: Node) -> Node | None:
+        for current in self._walk(node):
+            if current.is_error or current.is_missing or current.type == "ERROR":
+                return current
+        return None
 
     def _walk(self, node: Node) -> Iterable[Node]:
         stack = [node]
